@@ -5,11 +5,12 @@ import re
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from capture import capture_configuration
-from library import NAME, defaults, expand, save, settings_file
+from library import NAME, defaults, expand, export_scripts, read_scripts, save, settings_file
 from macro_completion import MacroCompletion
 from node_address import format_address, validate_address
 from session import apply_commands
@@ -235,7 +236,7 @@ class Settings:
     def __init__(self, app):
         self.app = app
         self.window = tk.Toplevel(app.root)
-        self.window.title("Node and macros")
+        self.window.title("Settings")
         self.window.transient(app.root)
         self.window.grab_set()
         panel = ttk.Frame(self.window, padding=16)
@@ -268,8 +269,45 @@ class Settings:
             ttk.Button(actions, text=label, command=action).pack(side="left")
         self.save_button = ttk.Button(actions, text="Save settings", command=self.commit)
         self.save_button.pack(side="right")
+        library = ttk.LabelFrame(panel, text="Script library", padding=8)
+        library.grid(row=6, columnspan=2, sticky="ew", pady=(16, 0))
+        ttk.Label(library, text="Share saved scripts. Macro values and node settings are not included.").pack(anchor="w")
+        sharing = ttk.Frame(library)
+        sharing.pack(fill="x", pady=(8, 0))
+        ttk.Button(sharing, text="Export all scripts…", command=self.export_scripts).pack(side="left")
+        ttk.Button(sharing, text="Import scripts…", command=self.import_scripts).pack(side="left", padx=(8, 0))
         panel.columnconfigure(1, weight=1)
         panel.rowconfigure(4, weight=1)
+
+    def export_scripts(self):
+        filename = filedialog.asksaveasfilename(
+            parent=self.window, title="Export all saved scripts", defaultextension=".json",
+            initialfile="dxspider-scripts.json", filetypes=[("DXSpider scripts", "*.json"), ("All files", "*")])
+        if not filename:
+            return
+        try:
+            export_scripts(self.app.config["scripts"], Path(filename))
+        except OSError as exc:
+            messagebox.showerror("Could not export scripts", str(exc), parent=self.window)
+            return
+        messagebox.showinfo("Scripts exported", f"Exported {len(self.app.config['scripts'])} saved scripts.",
+                            parent=self.window)
+
+    def import_scripts(self):
+        filename = filedialog.askopenfilename(
+            parent=self.window, title="Import scripts",
+            filetypes=[("DXSpider scripts", "*.json"), ("All files", "*")])
+        if not filename:
+            return
+        try:
+            scripts = read_scripts(Path(filename))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not import scripts", str(exc), parent=self.window)
+            return
+        if not scripts:
+            messagebox.showinfo("Import scripts", "This export contains no scripts.", parent=self.window)
+            return
+        ScriptImport(self, scripts)
 
     def refresh(self):
         self.table.delete(*self.table.get_children())
@@ -337,6 +375,88 @@ class Settings:
 
         threading.Thread(target=check, daemon=True).start()
         self.window.after(50, finish)
+
+
+class ScriptImport:
+    def __init__(self, settings, scripts):
+        self.settings, self.scripts = settings, scripts
+        self.window = tk.Toplevel(settings.window)
+        self.window.title("Select scripts to import")
+        self.window.transient(settings.window)
+        self.window.geometry("520x440")
+        self.window.minsize(400, 300)
+        self.window.grab_set()
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Escape>", lambda _: self.close())
+        panel = ttk.Frame(self.window, padding=16)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Select the scripts to import.\n* — overwrites an existing script with the same name.").pack(anchor="w")
+        controls = ttk.Frame(panel)
+        controls.pack(fill="x", pady=8)
+        ttk.Button(controls, text="Select all", command=lambda: self.select_all(True)).pack(side="left")
+        ttk.Button(controls, text="Deselect all", command=lambda: self.select_all(False)).pack(side="left", padx=8)
+        listing = ttk.Frame(panel)
+        listing.pack(fill="both", expand=True)
+        canvas = tk.Canvas(listing, highlightthickness=0)
+        scroll = ttk.Scrollbar(listing, orient="vertical", command=canvas.yview)
+        horizontal = ttk.Scrollbar(listing, orient="horizontal", command=canvas.xview)
+        canvas.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        scroll.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        canvas.grid(row=0, column=0, sticky="nsew")
+        listing.rowconfigure(0, weight=1)
+        listing.columnconfigure(0, weight=1)
+        rows = ttk.Frame(canvas)
+        item = canvas.create_window((0, 0), window=rows, anchor="nw")
+        rows.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(
+            item, width=max(event.width, rows.winfo_reqwidth())))
+        self.window.bind("<MouseWheel>", lambda event: canvas.yview_scroll(
+            -1 if event.delta > 0 else 1, "units"))
+        self.window.bind("<Button-4>", lambda _: canvas.yview_scroll(-1, "units"))
+        self.window.bind("<Button-5>", lambda _: canvas.yview_scroll(1, "units"))
+        self.selected = {}
+        for name in sorted(scripts, key=str.casefold):
+            variable = tk.BooleanVar(self.window, value=True)
+            self.selected[name] = variable
+            label = name + " *" if name in settings.app.config["scripts"] else name
+            button = ttk.Checkbutton(rows, text=label, variable=variable, command=self.update_count)
+            button.pack(anchor="w", fill="x", pady=2)
+            button.bind("<FocusIn>", lambda _, widget=button: canvas.yview_moveto(
+                widget.winfo_y() / max(1, rows.winfo_height())))
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(actions, text="Cancel", command=self.close).pack(side="right")
+        self.import_button = ttk.Button(actions, command=self.commit)
+        self.import_button.pack(side="right", padx=8)
+        self.update_count()
+
+    def select_all(self, value):
+        for variable in self.selected.values():
+            variable.set(value)
+        self.update_count()
+
+    def update_count(self):
+        count = sum(variable.get() for variable in self.selected.values())
+        self.import_button.configure(text=f"Import {count} scripts")
+        self.import_button.state(["!disabled" if count else "disabled"])
+
+    def close(self):
+        self.window.destroy()
+        self.settings.window.grab_set()
+
+    def commit(self):
+        selected = {name: self.scripts[name] for name, variable in self.selected.items() if variable.get()}
+        if not selected:
+            return
+        app = self.settings.app
+        draft = app.content() if app.content() != app.original else None
+        if app.persist(scripts={**app.config["scripts"], **selected}):
+            app.load_script(app.current, draft=draft)
+            self.close()
+            count = len(selected)
+            messagebox.showinfo("Scripts imported", f"Imported {count} script{'s' if count != 1 else ''}.",
+                                parent=self.settings.window)
 
 
 def main():

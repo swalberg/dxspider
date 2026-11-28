@@ -10,21 +10,11 @@ from pathlib import Path
 LOCAL = "PA,MD,VA,NC,SC,GA,OH,WV,KY,TN"
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 TOKEN = re.compile(r"\$(" + NAME.pattern + ")")
+SCRIPT_FORMAT = "dxspider-scripts"
 
 
 def defaults():
-    samples = Path(__file__).with_name("samplescripts.txt").read_text(encoding="utf-8-sig")
-    scripts = {}
-    for block in re.split(r"\n\s*\n(?=[^\n]+\nclear/spots)", samples.strip()):
-        title, commands = block.split("\n", 1)
-        commands = commands.strip().replace("N3RTW", "$OPERATOR")
-        commands = commands.replace("ME,MA,NH,VT,RI,CT,NJ,DE," + LOCAL, "$SSBSTATES")
-        commands = commands.replace(LOCAL, "$LOCALSTATES").replace("or info or", "or info cw or")
-        if "set/seeme" not in commands:
-            lines = commands.splitlines()
-            lines.insert(3, "set/seeme")
-            commands = "\n".join(lines)
-        scripts[title.strip()] = commands
+    scripts = read_scripts(Path(__file__).with_name("samplescripts.json"))
     return dict(host="w3lpl.net", port=7373, call="", scripts=scripts,
                 macros={"LOCALSTATES": LOCAL, "SSBSTATES": "ME,MA,NH,VT,RI,CT,NJ,DE," + LOCAL})
 
@@ -49,6 +39,26 @@ def save(config, path):
             temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def export_scripts(scripts, path):
+    """Share saved script text without node settings or personal macro values."""
+    save(dict(format=SCRIPT_FORMAT, version=1, scripts=scripts), path)
+
+
+def read_scripts(path):
+    """Validate the entire exchange file before offering any scripts to import."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or data.get("format") != SCRIPT_FORMAT:
+        raise ValueError("Choose a DXSpider scripts export file.")
+    if type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError("Unsupported script export version.")
+    scripts = data.get("scripts")
+    if not isinstance(scripts, dict) or any(
+            not isinstance(name, str) or not name.strip() or not isinstance(body, str)
+            for name, body in scripts.items()):
+        raise ValueError("The export must contain script names and text.")
+    return scripts
 
 
 def expand(script, config):

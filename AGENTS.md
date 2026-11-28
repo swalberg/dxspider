@@ -7,7 +7,7 @@ This Python/Tk desktop app manages an amateur radio operator’s DXSpider filter
 - Editing, previewing, and copying scripts happen locally. Apply and Capture from node each open a short callsign-only Telnet session to the saved destination and disconnect when finished.
 - Apply expands macros before login and waits for a reply to each command. Preserve the distinction between a rejected command, a lost reply, and commands still waiting to be sent. An earlier command may already have cleared the operator’s filters.
 - Capture uses read-only queries and brings the result into the editor as an unsaved script. Keep the operator’s ability to preserve an existing draft.
-- The bundled scripts in `samplescripts.txt` seed a new library. Operators can edit or delete presets and define their own macros. Preserve saved libraries when changing defaults or settings.
+- The bundled scripts in `samplescripts.json` seed a new library. Operators can edit or delete presets and define their own macros. Preserve saved libraries when changing defaults or settings.
 
 ## Development
 
