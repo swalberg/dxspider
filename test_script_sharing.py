@@ -1,12 +1,11 @@
 import json
 import tempfile
-import time
 import tkinter as tk
 import unittest
 from io import BytesIO
 from pathlib import Path
 from tkinter import ttk
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dxspider import App, ScriptExport, ScriptImport, Settings
 from library import defaults, export_scripts, fetch_scripts, read_scripts, save
@@ -66,6 +65,66 @@ class ScriptFileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch_scripts('file:///tmp/scripts.json')
         open_url.assert_not_called()
+
+
+class ScriptURLTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Settings.__new__(Settings)
+        self.settings.app = Mock()
+        self.settings.window = Mock()
+        self.settings.window.winfo_exists.return_value = True
+        self.settings.url_button = Mock()
+        self.settings.share_buttons = (Mock(), Mock(), self.settings.url_button)
+        self.after = self.settings.app.root.after
+
+    def start_download(self, thread):
+        self.settings.import_scripts_from_url()
+        self.after.assert_called_once()
+        _, finish = self.after.call_args.args
+        thread.return_value.start.assert_called_once_with()
+        return thread.call_args.kwargs['target'], finish
+
+    def test_url_import_opens_picker_after_download(self):
+        url = 'https://example.com/scripts.json'
+        scripts = {'Existing': 'replacement', 'New': 'new script'}
+        data = dict(format='dxspider-scripts', version=1, scripts=scripts)
+        with patch('dxspider.simpledialog.askstring', return_value=f' {url} '), \
+                patch('library.urlopen', return_value=BytesIO(json.dumps(data).encode())) as open_url, \
+                patch('dxspider.ScriptImport') as picker, \
+                patch('dxspider.threading.Thread') as thread:
+            download, finish = self.start_download(thread)
+            for button in self.settings.share_buttons:
+                button.state.assert_called_once_with(['disabled'])
+            self.after.reset_mock()
+            finish()
+            self.after.assert_called_once_with(50, finish)
+            picker.assert_not_called()
+            download()
+            finish()
+        open_url.assert_called_once_with(url, timeout=10)
+        picker.assert_called_once_with(self.settings, scripts)
+        self.settings.app.persist.assert_not_called()
+        for button in self.settings.share_buttons:
+            button.state.assert_called_with(['!disabled'])
+
+    def test_url_cancel_and_download_error(self):
+        with patch('dxspider.simpledialog.askstring', return_value=None), \
+                patch('dxspider.threading.Thread') as thread:
+            self.settings.import_scripts_from_url()
+        thread.assert_not_called()
+        self.after.assert_not_called()
+        with patch('dxspider.simpledialog.askstring', return_value='https://example.com/missing'), \
+                patch('dxspider.fetch_scripts', side_effect=OSError('Not found')), \
+                patch('dxspider.messagebox.showerror') as error, \
+                patch('dxspider.ScriptImport') as picker, \
+                patch('dxspider.threading.Thread') as thread:
+            download, finish = self.start_download(thread)
+            download()
+            finish()
+        error.assert_called_once_with('Could not import scripts', 'Not found', parent=self.settings.window)
+        picker.assert_not_called()
+        for button in self.settings.share_buttons:
+            button.state.assert_called_with(['!disabled'])
 
 
 class ScriptSharingTests(unittest.TestCase):
@@ -175,50 +234,6 @@ class ScriptSharingTests(unittest.TestCase):
                 patch('dxspider.ScriptImport') as dialog:
             self.settings.import_scripts()
         dialog.assert_not_called()
-
-    def wait_for_download(self):
-        deadline = time.monotonic() + 2
-        while self.settings.url_button.instate(['disabled']):
-            self.assertLess(time.monotonic(), deadline, 'Download did not finish')
-            self.root.update()
-            time.sleep(0.01)
-
-    def test_url_import_uses_selection_and_overwrites_on_commit(self):
-        url = 'https://example.com/scripts.json'
-        scripts = {'Existing': 'replacement', 'New': 'new script'}
-        data = dict(format='dxspider-scripts', version=1, scripts=scripts)
-        dialogs = []
-
-        def open_picker(settings, scripts):
-            dialogs.append(ScriptImport(settings, scripts))
-
-        with patch('dxspider.simpledialog.askstring', return_value=f' {url} '), \
-                patch('library.urlopen', return_value=BytesIO(json.dumps(data).encode())) as open_url, \
-                patch('dxspider.ScriptImport', side_effect=open_picker) as picker:
-            self.settings.url_button.invoke()
-            self.wait_for_download()
-        open_url.assert_called_once_with(url, timeout=10)
-        picker.assert_called_once_with(self.settings, scripts)
-        self.assertEqual(self.app.config['scripts']['Existing'], 'old')
-        dialogs[0].selected['New'].set(False)
-        dialogs[0].commit()
-        self.assertEqual(self.app.config['scripts'], {'Existing': 'replacement', 'Keep': 'untouched'})
-        self.info.assert_called_once_with('Scripts imported', 'Imported 1 script.',
-                                          parent=self.settings.window)
-
-    def test_url_cancel_and_download_error(self):
-        with patch('dxspider.simpledialog.askstring', return_value=None), \
-                patch('dxspider.fetch_scripts') as fetch:
-            self.settings.import_scripts_from_url()
-        fetch.assert_not_called()
-        with patch('dxspider.simpledialog.askstring', return_value='https://example.com/missing'), \
-                patch('dxspider.fetch_scripts', side_effect=OSError('Not found')), \
-                patch('dxspider.messagebox.showerror') as error, \
-                patch('dxspider.ScriptImport') as picker:
-            self.settings.import_scripts_from_url()
-            self.wait_for_download()
-        error.assert_called_once_with('Could not import scripts', 'Not found', parent=self.settings.window)
-        picker.assert_not_called()
 
     def test_invalid_import_does_not_open_selection(self):
         with patch('dxspider.filedialog.askopenfilename', return_value=str(self.path)), \
