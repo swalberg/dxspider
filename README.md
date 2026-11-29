@@ -2,6 +2,8 @@
 
 A desktop script library for configuring a DXSpider node from Windows, macOS, or Linux.
 
+![DXSpider Filters editor showing the CWT preset and its expanded commands](images/main-screen-screenshot.png)
+
 ## Run
 
 On 64-bit Windows, download the versioned executable from the repository’s **Releases** page and double-click it. For example, release `v1.0.0` provides `DXSpider-Filters-v1.0.0-Windows-x64.exe`. The executable includes Python, Tk, and the starter scripts.
@@ -84,6 +86,8 @@ In **Settings**, **Export scripts…** lets you choose which saved scripts to wr
 The bundled `samplescripts.json` uses this same format and importer. To update the starter library for a release, export your saved scripts to that file before building. New installations load those scripts exactly as exported, without rewriting commands. Existing saved libraries stay unchanged.
 
 **Import from file…** opens a local export. **Import from URL…** downloads an export from a direct HTTP or HTTPS URL. The picker starts with every script selected for either import or export. Use the checkboxes, **Select all**, or **Deselect all** to adjust the selection. On import, a **\*** marks a script that will replace the saved script with that exact name.
+
+![Import picker with script checkboxes and asterisks marking scripts that will overwrite saved copies](images/import-screenshot.png)
 
 Import saves the selection immediately, independently of **Save settings**, and confirms how many scripts it imported. Unsaved editor changes stay in the editor. An unchanged editor showing an overwritten script refreshes to the imported text.
 
