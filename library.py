@@ -5,6 +5,8 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 
 LOCAL = "PA,MD,VA,NC,SC,GA,OH,WV,KY,TN"
@@ -47,8 +49,20 @@ def export_scripts(scripts, path):
 
 
 def read_scripts(path):
+    return parse_scripts(path.read_text(encoding="utf-8-sig"))
+
+
+def fetch_scripts(url):
+    address = urlsplit(url)
+    if address.scheme not in ("http", "https") or not address.hostname:
+        raise ValueError("Enter a complete HTTP or HTTPS URL.")
+    with urlopen(url, timeout=10) as response:
+        return parse_scripts(response.read().decode("utf-8-sig"))
+
+
+def parse_scripts(text):
     """Validate the entire exchange file before offering any scripts to import."""
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = json.loads(text)
     if not isinstance(data, dict) or data.get("format") != SCRIPT_FORMAT:
         raise ValueError("Choose a DXSpider scripts export file.")
     if type(data.get("version")) is not int or data["version"] != 1:

@@ -5,12 +5,13 @@ import re
 import sys
 import threading
 import tkinter as tk
+from http.client import HTTPException
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from capture import capture_configuration
-from library import NAME, defaults, expand, export_scripts, read_scripts, save, settings_file
+from library import NAME, defaults, expand, export_scripts, fetch_scripts, read_scripts, save, settings_file
 from macro_completion import MacroCompletion
 from node_address import format_address, validate_address
 from session import apply_commands
@@ -274,24 +275,22 @@ class Settings:
         ttk.Label(library, text="Share saved scripts. Macro values and node settings are not included.").pack(anchor="w")
         sharing = ttk.Frame(library)
         sharing.pack(fill="x", pady=(8, 0))
-        ttk.Button(sharing, text="Export all scripts…", command=self.export_scripts).pack(side="left")
-        ttk.Button(sharing, text="Import scripts…", command=self.import_scripts).pack(side="left", padx=(8, 0))
+        export_button = ttk.Button(sharing, text="Export scripts…", command=self.export_scripts)
+        file_button = ttk.Button(sharing, text="Import from file…", command=self.import_scripts)
+        self.url_button = ttk.Button(sharing, text="Import from URL…", command=self.import_scripts_from_url)
+        self.share_buttons = (export_button, file_button, self.url_button)
+        export_button.pack(side="left")
+        for button in (file_button, self.url_button):
+            button.pack(side="left", padx=(8, 0))
         panel.columnconfigure(1, weight=1)
         panel.rowconfigure(4, weight=1)
 
     def export_scripts(self):
-        filename = filedialog.asksaveasfilename(
-            parent=self.window, title="Export all saved scripts", defaultextension=".json",
-            initialfile="dxspider-scripts.json", filetypes=[("DXSpider scripts", "*.json"), ("All files", "*")])
-        if not filename:
+        scripts = self.app.config["scripts"]
+        if not scripts:
+            messagebox.showinfo("Export scripts", "There are no saved scripts to export.", parent=self.window)
             return
-        try:
-            export_scripts(self.app.config["scripts"], Path(filename))
-        except OSError as exc:
-            messagebox.showerror("Could not export scripts", str(exc), parent=self.window)
-            return
-        messagebox.showinfo("Scripts exported", f"Exported {len(self.app.config['scripts'])} saved scripts.",
-                            parent=self.window)
+        ScriptExport(self, scripts)
 
     def import_scripts(self):
         filename = filedialog.askopenfilename(
@@ -301,9 +300,47 @@ class Settings:
             return
         try:
             scripts = read_scripts(Path(filename))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             messagebox.showerror("Could not import scripts", str(exc), parent=self.window)
             return
+        self.choose_import(scripts)
+
+    def import_scripts_from_url(self):
+        url = simpledialog.askstring("Import from URL", "URL of a DXSpider scripts export file",
+                                     parent=self.window)
+        if not url or not url.strip():
+            return
+        for button in self.share_buttons:
+            button.state(["disabled"])
+        self.url_button.configure(text="Downloading…")
+        result = queue.Queue()
+
+        def download():
+            try:
+                result.put(fetch_scripts(url.strip()))
+            except (OSError, ValueError, HTTPException, RecursionError) as exc:
+                result.put(exc)
+
+        def finish():
+            if not self.window.winfo_exists():
+                return
+            try:
+                scripts = result.get_nowait()
+            except queue.Empty:
+                self.app.root.after(50, finish)
+                return
+            for button in self.share_buttons:
+                button.state(["!disabled"])
+            self.url_button.configure(text="Import from URL…")
+            if isinstance(scripts, Exception):
+                messagebox.showerror("Could not import scripts", str(scripts), parent=self.window)
+                return
+            self.choose_import(scripts)
+
+        threading.Thread(target=download, daemon=True).start()
+        self.app.root.after(50, finish)
+
+    def choose_import(self, scripts):
         if not scripts:
             messagebox.showinfo("Import scripts", "This export contains no scripts.", parent=self.window)
             return
@@ -377,11 +414,12 @@ class Settings:
         self.window.after(50, finish)
 
 
-class ScriptImport:
-    def __init__(self, settings, scripts):
+class ScriptSelection:
+    def __init__(self, settings, scripts, action, overwrites=()):
         self.settings, self.scripts = settings, scripts
+        self.action = action
         self.window = tk.Toplevel(settings.window)
-        self.window.title("Select scripts to import")
+        self.window.title(f"Select scripts to {action.lower()}")
         self.window.transient(settings.window)
         self.window.geometry("520x440")
         self.window.minsize(400, 300)
@@ -390,7 +428,8 @@ class ScriptImport:
         self.window.bind("<Escape>", lambda _: self.close())
         panel = ttk.Frame(self.window, padding=16)
         panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text="Select the scripts to import.\n* — overwrites an existing script with the same name.").pack(anchor="w")
+        if overwrites:
+            ttk.Label(panel, text="* — overwrites an existing script with the same name.").pack(anchor="w")
         controls = ttk.Frame(panel)
         controls.pack(fill="x", pady=8)
         ttk.Button(controls, text="Select all", command=lambda: self.select_all(True)).pack(side="left")
@@ -419,7 +458,7 @@ class ScriptImport:
         for name in sorted(scripts, key=str.casefold):
             variable = tk.BooleanVar(self.window, value=True)
             self.selected[name] = variable
-            label = name + " *" if name in settings.app.config["scripts"] else name
+            label = name + " *" if name in overwrites else name
             button = ttk.Checkbutton(rows, text=label, variable=variable, command=self.update_count)
             button.pack(anchor="w", fill="x", pady=2)
             button.bind("<FocusIn>", lambda _, widget=button: canvas.yview_moveto(
@@ -427,8 +466,8 @@ class ScriptImport:
         actions = ttk.Frame(panel)
         actions.pack(fill="x", pady=(12, 0))
         ttk.Button(actions, text="Cancel", command=self.close).pack(side="right")
-        self.import_button = ttk.Button(actions, command=self.commit)
-        self.import_button.pack(side="right", padx=8)
+        self.action_button = ttk.Button(actions, command=self.commit)
+        self.action_button.pack(side="right", padx=8)
         self.update_count()
 
     def select_all(self, value):
@@ -438,15 +477,47 @@ class ScriptImport:
 
     def update_count(self):
         count = sum(variable.get() for variable in self.selected.values())
-        self.import_button.configure(text=f"Import {count} scripts")
-        self.import_button.state(["!disabled" if count else "disabled"])
+        self.action_button.configure(text=f"{self.action} {count} script{'s' if count != 1 else ''}")
+        self.action_button.state(["!disabled" if count else "disabled"])
 
     def close(self):
         self.window.destroy()
         self.settings.window.grab_set()
 
+    def selected_scripts(self):
+        return {name: body for name, body in self.scripts.items() if self.selected[name].get()}
+
+
+class ScriptExport(ScriptSelection):
+    def __init__(self, settings, scripts):
+        super().__init__(settings, scripts, "Export")
+
     def commit(self):
-        selected = {name: self.scripts[name] for name, variable in self.selected.items() if variable.get()}
+        selected = self.selected_scripts()
+        if not selected:
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.window, title="Export selected scripts", defaultextension=".json",
+            initialfile="dxspider-scripts.json", filetypes=[("DXSpider scripts", "*.json"), ("All files", "*")])
+        if not filename:
+            return
+        try:
+            export_scripts(selected, Path(filename))
+        except OSError as exc:
+            messagebox.showerror("Could not export scripts", str(exc), parent=self.window)
+            return
+        self.close()
+        count = len(selected)
+        messagebox.showinfo("Scripts exported", f"Exported {count} script{'s' if count != 1 else ''}.",
+                            parent=self.settings.window)
+
+
+class ScriptImport(ScriptSelection):
+    def __init__(self, settings, scripts):
+        super().__init__(settings, scripts, "Import", scripts.keys() & settings.app.config["scripts"].keys())
+
+    def commit(self):
+        selected = self.selected_scripts()
         if not selected:
             return
         app = self.settings.app
